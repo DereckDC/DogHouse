@@ -557,7 +557,60 @@ export const ContactoVoluntariadoService = {
  * SERVICIO 1: PERROS (Catálogo de Adopciones con Supabase)
  * =======================================================================
  */
-const STORAGE_DOGS_CACHE_KEY = 'doghouse_perros_cache_resilient';
+const STORAGE_DOGS_CACHE_KEY = 'doghouse_perros_cache_storage_v2';
+
+let pendingDogs: Promise<Perro[]> | undefined;
+
+async function loadCatalog(): Promise<Perro[]> {
+  const dogs: Perro[] = [];
+  for (let start = 0; ; start += 12) {
+    const { data, error } = await supabase.from('perros')
+      .select('id,nombre,edad,tamanio,genero,vacunas,esterilizado,foto_url,fotos,descripcion,personalidad,urgente,estado,created_at')
+      .order('created_at', { ascending: false }).order('id', { ascending: false })
+      .range(start, start + 11);
+    if (error) throw error;
+    for (const dog of data) {
+      dogs.push({ ...dog, fotos: dog.fotos?.length ? dog.fotos : [dog.foto_url].filter(Boolean) });
+    }
+    if (data.length < 12) break;
+  }
+  try {
+    localStorage.removeItem('doghouse_perros_cache_resilient');
+    localStorage.setItem(STORAGE_DOGS_CACHE_KEY, JSON.stringify(dogs));
+  } catch (error) {
+    console.warn('No se pudo guardar la caché del catálogo', error);
+    try { localStorage.removeItem(STORAGE_DOGS_CACHE_KEY); } catch {}
+  }
+  return dogs;
+}
+
+async function uploadPhotos(photos: string[]): Promise<string[]> {
+  const result: string[] = [];
+  for (const photo of photos) {
+    if (!/^data:/i.test(photo)) {
+      result.push(photo);
+      continue;
+    }
+    if (!/^data:image\//i.test(photo)) throw new Error('Formato de imagen inválido');
+    const bitmap = await createImageBitmap(await (await fetch(photo)).blob());
+    const scale = Math.min(1, 1600 / Math.max(bitmap.width, bitmap.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+    canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('No se pudo procesar la imagen');
+    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+    bitmap.close();
+    const blob = await new Promise<Blob | null>(resolve => canvas.toBlob(resolve, 'image/webp', 0.84));
+    if (!blob || blob.type !== 'image/webp') throw new Error('Este navegador no admite la conversión a WebP');
+    const bucket = supabase.storage.from('perros');
+    const path = 'catalogo/' + crypto.randomUUID() + '.webp';
+    const { error } = await bucket.upload(path, blob, { contentType: blob.type, cacheControl: '31536000' });
+    if (error) throw new Error('No se pudo subir la foto. Verifica la conexión y los permisos de Storage. ' + error.message);
+    result.push(bucket.getPublicUrl(path).data.publicUrl);
+  }
+  return result;
+}
 
 export const DogService = {
   getCached(): Perro[] {
@@ -573,88 +626,15 @@ export const DogService = {
     return [];
   },
 
-  async getAll(): Promise<Perro[]> {
-    if (!isSupabaseConfigured()) {
-      return this.getCached();
+  getAll(): Promise<Perro[]> {
+    if (!isSupabaseConfigured()) return Promise.resolve(this.getCached());
+    if (!pendingDogs) {
+      const request = loadCatalog().finally(() => {
+        if (pendingDogs === request) pendingDogs = undefined;
+      });
+      pendingDogs = request;
     }
-
-    const maxRetries = 2;
-    let lastError: any = null;
-
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      try {
-        // En el primer intento se solicita ordenado por created_at.
-        // Si PostgreSQL arroja statement_timeout (falta de índice en BD o arranque frío),
-        // en el reintento se ordena por 'id' (índice B-Tree de clave primaria, instantáneo sin sort scan).
-        // En el tercer intento se consulta plano y se ordena en memoria.
-        let query = supabase.from('perros').select('*');
-
-        if (attempt === 0) {
-          query = query.order('created_at', { ascending: false });
-        } else if (attempt === 1) {
-          query = query.order('id', { ascending: false });
-        }
-
-        const { data, error } = await query;
-
-        if (error) {
-          lastError = error;
-          const isTimeout =
-            error.message?.toLowerCase().includes('timeout') ||
-            error.message?.toLowerCase().includes('canceling statement') ||
-            error.code === '57014';
-
-          if (isTimeout && attempt < maxRetries) {
-            const delay = (attempt + 1) * 400;
-            console.warn(`Supabase DogService.getAll statement timeout (intento ${attempt + 1}/${maxRetries + 1}). Reintentando con consulta optimizada en ${delay}ms...`);
-            await new Promise((r) => setTimeout(r, delay));
-            continue;
-          }
-
-          console.warn('Supabase DogService.getAll warning:', error.message);
-          break;
-        }
-
-        if (data && Array.isArray(data)) {
-          const mappedDogs: Perro[] = data.map((d: any) => ({
-            ...d,
-            fotos: Array.isArray(d.fotos) && d.fotos.length > 0 ? d.fotos : [d.foto_url].filter(Boolean),
-          }));
-
-          // Si vino ordenado plano en el último reintento, ordenar en memoria
-          if (attempt === 2) {
-            mappedDogs.sort((a, b) => {
-              const dateA = a.created_at ? new Date(a.created_at).getTime() : 0;
-              const dateB = b.created_at ? new Date(b.created_at).getTime() : 0;
-              return dateB - dateA;
-            });
-          }
-
-          // Guardar en caché resiliente para proteger al usuario si Supabase vuelve a dar timeout transitorio
-          try {
-            localStorage.setItem(STORAGE_DOGS_CACHE_KEY, JSON.stringify(mappedDogs));
-          } catch (e) {}
-
-          return mappedDogs;
-        }
-      } catch (err: any) {
-        lastError = err;
-        if (attempt < maxRetries) {
-          await new Promise((r) => setTimeout(r, 400));
-          continue;
-        }
-        console.error('Error fetching dogs from Supabase:', err);
-      }
-    }
-
-    // Si falló por timeout u otro error de red pero tenemos registros válidos cacheados, usarlos para evitar pantalla vacía
-    const cached = this.getCached();
-    if (cached.length > 0) {
-      console.info('Mostrando catálogo de perritos desde caché local resiliente tras timeout temporal de Supabase.');
-      return cached;
-    }
-
-    return [];
+    return pendingDogs;
   },
 
   async getById(id: string): Promise<Perro | null> {
@@ -686,7 +666,7 @@ export const DogService = {
     let fotos = nuevoPerro.fotos && nuevoPerro.fotos.length > 0
       ? nuevoPerro.fotos
       : (nuevoPerro.foto_url ? [nuevoPerro.foto_url] : []);
-    fotos = fotos.slice(0, 5);
+    fotos = await uploadPhotos(fotos.slice(0, 5));
 
     const payload = {
       nombre: nuevoPerro.nombre,
@@ -714,6 +694,7 @@ export const DogService = {
         console.error('Supabase error creating dog:', error);
         throw new Error(error.message);
       }
+      pendingDogs = undefined;
       try { localStorage.removeItem(STORAGE_DOGS_CACHE_KEY); } catch (e) {}
       return data;
     }
@@ -728,9 +709,10 @@ export const DogService = {
 
   async update(id: string, cambios: Partial<Perro>): Promise<Perro | null> {
     const payload: any = { ...cambios };
+    if (!payload.fotos?.length && payload.foto_url?.startsWith("data:")) payload.fotos = [payload.foto_url];
     if (payload.fotos) {
-      payload.fotos = payload.fotos.slice(0, 5);
-      if (!payload.foto_url && payload.fotos[0]) {
+      payload.fotos = await uploadPhotos(payload.fotos.slice(0, 5));
+      if (payload.fotos[0]) {
         payload.foto_url = payload.fotos[0];
       }
     }
@@ -741,12 +723,13 @@ export const DogService = {
         .update(payload)
         .eq('id', id)
         .select()
-        .maybeSingle();
+        .single();
 
       if (error) {
         console.error('Supabase error updating dog:', error);
         throw new Error(error.message);
       }
+      pendingDogs = undefined;
       try { localStorage.removeItem(STORAGE_DOGS_CACHE_KEY); } catch (e) {}
       return data;
     }
@@ -765,6 +748,7 @@ export const DogService = {
         console.error('Supabase error deleting dog:', error);
         throw new Error(error.message);
       }
+      pendingDogs = undefined;
       try { localStorage.removeItem(STORAGE_DOGS_CACHE_KEY); } catch (e) {}
       return true;
     }

@@ -117,10 +117,9 @@ export default function App() {
     }
     try {
       const loadedDogs = await DogService.getAll();
-      if (loadedDogs && loadedDogs.length > 0) {
-        setDogs(loadedDogs);
-      }
+      setDogs(loadedDogs);
     } catch (err) {
+      showToast('error', 'Catálogo sin actualizar', 'No se pudo consultar Supabase. Vuelve a intentarlo.');
       console.error('Error cargando catálogo de perros de Supabase:', err);
     } finally {
       setLoadingDogs(false);

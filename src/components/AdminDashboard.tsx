@@ -210,7 +210,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     setLoadingData(true);
     try {
       const [d, l, n, v, e, ad, pad, vol, adm, cfg] = await Promise.all([
-        DogService.getAll(),
+        DogService.getAll().catch(error => {
+          onShowToast('error', 'Catálogo sin actualizar', error.message);
+          return DogService.getCached();
+        }),
         LostDogsService.getAll(),
         NeedsService.getAll(),
         DonationService.getAll(),
@@ -476,6 +479,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   // CRUD PERROS
+  const [savingDog, setSavingDog] = useState(false);
   const handleSaveDog = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingDog?.nombre || !editingDog?.edad || !editingDog?.tamanio) return;
@@ -519,6 +523,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       if (onDogListUpdated) onDogListUpdated();
     } catch (err: any) {
       onShowToast('error', 'Error al guardar perro', err.message || 'No se pudo guardar el registro.');
+    } finally {
+      setSavingDog(false);
     }
   };
 
@@ -2810,10 +2816,10 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   Cancelar
                 </button>
                 <button
-                  type="submit"
+                  type="submit" disabled={savingDog}
                   className="px-5 py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white font-bold shadow-sm"
                 >
-                  Guardar Perro
+                  {savingDog ? 'Guardando…' : 'Guardar Perro'}
                 </button>
               </div>
             </form>

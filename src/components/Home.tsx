@@ -383,7 +383,7 @@ export const Home: React.FC<HomeProps> = ({
                 >
                   <div className="relative h-60 overflow-hidden bg-stone-100">
                     <img
-                      src={dog.foto_url}
+                      loading="lazy" src={dog.foto_url}
                       alt={dog.nombre}
                       className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
                     />

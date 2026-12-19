@@ -195,6 +195,9 @@ export const AdopcionCatalogo: React.FC<AdopcionCatalogoProps> = ({
     return result;
   }, [dogList, searchTerm, sizeFilter, ageFilter, genderFilter, onlySterilized, onlyVaccinated, sortBy]);
 
+  const [limit, setLimit] = useState(12);
+  useEffect(() => setLimit(12), [filteredDogs]);
+
   const previewDog = previewDogIndex !== null && filteredDogs[previewDogIndex] ? filteredDogs[previewDogIndex] : null;
 
   const previewDogPhotos = useMemo(() => {
@@ -603,7 +606,7 @@ export const AdopcionCatalogo: React.FC<AdopcionCatalogoProps> = ({
       ) : galleryViewMode === 'grid' ? (
         /* VISTA 1: CUADRÍCULA COMPLETA (Fichas detalladas) */
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-6">
-          {filteredDogs.map((dog, index) => (
+          {filteredDogs.slice(0, limit).map((dog, index) => (
             <div
               key={dog.id}
               id={`dog-card-${dog.id}`}
@@ -755,7 +758,7 @@ export const AdopcionCatalogo: React.FC<AdopcionCatalogoProps> = ({
       ) : (
         /* VISTA 2: GALERÍA DE FOTOS ENFOCADA (Mosaico rápido para exploración visual) */
         <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
-          {filteredDogs.map((dog, index) => (
+          {filteredDogs.slice(0, limit).map((dog, index) => (
             <div
               key={dog.id}
               onClick={() => {
@@ -817,6 +820,11 @@ export const AdopcionCatalogo: React.FC<AdopcionCatalogoProps> = ({
             </div>
           ))}
         </div>
+      )}
+
+      {limit < filteredDogs.length && (
+        <button type="button" className="mx-auto block rounded-xl bg-amber-400 px-5 py-3 font-bold"
+          onClick={() => setLimit(n => n + 12)}>Mostrar más perros</button>
       )}
 
       {/* LIGHTBOX / MODAL DE VISTA RÁPIDA DE FOTO Y FICHA */}
